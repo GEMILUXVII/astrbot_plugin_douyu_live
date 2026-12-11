@@ -1,7 +1,11 @@
 """Notifier 消息构建与发送、文本清洗测试"""
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
+from astrbot.api.message_components import AtAll
 from astrbot_plugin_douyu_live.core.notifier import (
     Notifier,
     _upgrade_douyu_cover_url,
@@ -94,6 +98,55 @@ def test_send_failure_classification():
         n.send_to_subscribers({"ok": True, "boom": False, "noplatform": False}, "hi")
     )
     assert failed == {"boom", "noplatform"}
+
+
+@pytest.mark.parametrize("platform_name", ["qq_official", "qq_official_webhook"])
+@pytest.mark.parametrize("prefix", ["", "member_"])
+def test_official_group_route_is_restored_before_sending(platform_name, prefix):
+    group_id = "aB" * 16
+    official_target = f"official-bot:GroupMessage:{group_id}"
+    stored_target = f"official-bot:GroupMessage:{prefix}{group_id}"
+    channel_target = "official-bot:GroupMessage:1234567890"
+    private_target = "official-bot:FriendMessage:user-openid"
+    onebot_target = "onebot-bot:GroupMessage:111_222"
+    scenes = {"1234567890": "channel"}
+    official = SimpleNamespace(
+        meta=lambda: SimpleNamespace(name=platform_name),
+        _session_scene=scenes,
+        _allow_group_proactive_send=True,
+        remember_session_scene=Mock(side_effect=scenes.__setitem__),
+    )
+    onebot = SimpleNamespace(meta=lambda: SimpleNamespace(name="aiocqhttp"))
+    calls = {}
+
+    class Ctx:
+        get_platform_inst = {"official-bot": official, "onebot-bot": onebot}.get
+
+        async def send_message(self, umo, result):
+            calls[umo] = result.chain
+            if umo == official_target:
+                assert scenes[group_id] == "group"
+                return False
+            return True
+
+    failed = asyncio.run(
+        Notifier(Ctx()).send_to_subscribers(
+            {
+                stored_target: False,
+                channel_target: False,
+                private_target: False,
+                onebot_target: True,
+            },
+            "hi",
+        )
+    )
+
+    assert failed == {stored_target}
+    official.remember_session_scene.assert_called_once_with(group_id, "group")
+    assert calls[official_target][0].text == "hi"
+    assert calls[private_target][0].text == "hi"
+    assert calls[channel_target][0].text == "hi"
+    assert isinstance(calls[onebot_target][0], AtAll)
 
 
 def test_send_appends_high_resolution_cover_image():

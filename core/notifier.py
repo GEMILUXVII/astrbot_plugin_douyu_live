@@ -1,6 +1,7 @@
 """通知发送模块"""
 
 import asyncio
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from astrbot.api import logger
 from astrbot.api.event import MessageEventResult
 from astrbot.api.message_components import AtAll, Image, Plain
 
+from ..utils.constants import QQ_OFFICIAL_PLATFORMS
 from ..utils.text import sanitize_display_text
 
 # 斗鱼是中国平台,通知里的时间一律按北京时间展示——Docker 默认 UTC
@@ -185,6 +187,39 @@ class Notifier:
             async with semaphore:
                 started_at = time.monotonic()
                 try:
+                    target = umo
+                    platform_id, _, session = umo.partition(":")
+                    message_type, _, session_id = session.partition(":")
+                    if message_type == "GroupMessage":
+                        platform = self.context.get_platform_inst(platform_id)
+                        if (
+                            platform is not None
+                            and platform.meta().name in QQ_OFFICIAL_PLATFORMS
+                        ):
+                            group_id = session_id.rsplit("_", 1)[-1]
+                            scene = getattr(platform, "_session_scene", {}).get(
+                                group_id
+                            )
+                            # AstrBot keeps the scene in memory. A saved QQ group
+                            # OpenID can restore it after a restart; guild channel
+                            # IDs use a different format and keep their own scene.
+                            if scene is None and re.fullmatch(
+                                r"[0-9a-fA-F]{32}", group_id
+                            ):
+                                remember_scene = getattr(
+                                    platform, "remember_session_scene", None
+                                )
+                                if not callable(remember_scene) or not getattr(
+                                    platform, "_allow_group_proactive_send", False
+                                ):
+                                    raise RuntimeError(
+                                        "This AstrBot adapter cannot restore QQ Official group routing"
+                                    )
+                                remember_scene(group_id, "group")
+                                scene = "group"
+                            if scene == "group":
+                                target = f"{platform_id}:{message_type}:{group_id}"
+
                     result = MessageEventResult()
                     if at_all and use_at_all:
                         result.chain.append(AtAll())
@@ -195,7 +230,7 @@ class Notifier:
                             Image.fromURL(_upgrade_douyu_cover_url(cover_url))
                         )
                     ok = await asyncio.wait_for(
-                        self.context.send_message(umo, result),
+                        self.context.send_message(target, result),
                         timeout=SEND_TIMEOUT,
                     )
                     if ok:
