@@ -21,6 +21,7 @@ from .storage.session_log import (
     PendingNotificationStore,
     SessionLog,
 )
+from .utils.constants import QQ_OFFICIAL_PLATFORMS
 from .utils.ratelimit import RoomInfoCache
 from .utils.text import sanitize_display_text
 
@@ -822,6 +823,26 @@ class Main(star.Star):
             return None  # 宿主无此 API 时不拦截,宁可放行
         return "注意: 当前实例已将订阅操作限制为管理员,请联系管理员代为操作"
 
+    @staticmethod
+    def _subscription_umo(event: AstrMessageEvent) -> str:
+        """Use the QQ Official group ID even when AstrBot isolates member sessions.
+
+        Args:
+            event: The event that invoked the subscription command.
+
+        Returns:
+            The unified message origin used to store and deliver the subscription.
+        """
+        umo = event.unified_msg_origin
+        platform_id, _, session = umo.partition(":")
+        if (
+            session.startswith("GroupMessage:")
+            and event.get_platform_name() in QQ_OFFICIAL_PLATFORMS
+            and (group_id := event.get_group_id())
+        ):
+            return f"{platform_id}:GroupMessage:{group_id}"
+        return umo
+
     # ==================== 命令组 ====================
 
     @filter.command_group("douyu")
@@ -878,7 +899,7 @@ class Main(star.Star):
             yield event.plain_result(gate)
             return
         room_info, new_status, error = await self._resolve_toggle(
-            room_id, event.unified_msg_origin, "offline_notify", enable
+            room_id, self._subscription_umo(event), "offline_notify", enable
         )
         if error:
             yield event.plain_result(error)
@@ -1067,7 +1088,7 @@ class Main(star.Star):
             )
             return
 
-        umo = event.unified_msg_origin
+        umo = self._subscription_umo(event)
         operator = event.get_sender_id()
         success, restored = await asyncio.to_thread(
             self.data.subscribe, room_id, umo, operator
@@ -1105,7 +1126,7 @@ class Main(star.Star):
         if gate:
             yield event.plain_result(gate)
             return
-        umo = event.unified_msg_origin
+        umo = self._subscription_umo(event)
         room_info = self.data.get_room(room_id)
         room_name = room_info.name if room_info else str(room_id)
 
@@ -1126,7 +1147,7 @@ class Main(star.Star):
     @douyu.command("mysub")
     async def douyu_mysub(self, event: AstrMessageEvent):
         """查看当前群的订阅"""
-        umo = event.unified_msg_origin
+        umo = self._subscription_umo(event)
         room_ids = self.data.get_user_subscriptions(umo)
 
         if not room_ids:
@@ -1208,7 +1229,7 @@ class Main(star.Star):
             enable: on/off 或留空切换状态
         """
         room_info, new_status, error = await self._resolve_toggle(
-            room_id, event.unified_msg_origin, "at_all", enable
+            room_id, self._subscription_umo(event), "at_all", enable
         )
         if error:
             yield event.plain_result(error)

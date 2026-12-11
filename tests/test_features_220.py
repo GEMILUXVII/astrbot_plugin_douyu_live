@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import astrbot_plugin_douyu_live.main as main_module
 import astrbot_plugin_douyu_live.utils.ratelimit as ratelimit_module
+import pytest
 from astrbot_plugin_douyu_live.models.room import RoomInfo
 from astrbot_plugin_douyu_live.models.subscription import SubscriptionConfig
 from astrbot_plugin_douyu_live.utils.ratelimit import RoomInfoCache
@@ -217,6 +218,38 @@ def test_subscribe_permission_gate(make_main):
         assert "限制为管理员" in member.replies[-1]
         await drain_command(m.douyu_sub(admin, 912))
         assert "订阅成功" in admin.replies[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["qq_official", "qq_official_webhook"])
+def test_qq_official_subscription_is_shared_across_isolated_group_sessions(
+    make_main, platform
+):
+    plugin = make_main()
+    plugin.data.add_room(6979222, RoomInfo(name="主播A"))
+    group_id = "AB" * 16
+    subscription = f"official-bot:GroupMessage:{group_id}"
+    member = FakeEvent(umo=f"official-bot:GroupMessage:{'12' * 16}")
+    admin = FakeEvent(umo=f"official-bot:GroupMessage:admin_{group_id}", admin=True)
+    for event in (member, admin):
+        event.get_platform_name = lambda: platform
+        event.get_group_id = lambda: group_id
+
+    async def run():
+        await drain_command(plugin.douyu_sub(member, 6979222))
+        await drain_command(plugin.douyu_sub(admin, 6979222))
+        assert "已经订阅" in admin.replies[-1]
+        await drain_command(plugin.douyu_mysub(admin))
+        assert "6979222" in admin.replies[-1]
+        await drain_command(plugin.douyu_offline(admin, 6979222, "off"))
+        await drain_command(plugin.douyu_atall(admin, 6979222, "on"))
+        configs = plugin.data.get_all_subscription_configs(6979222)
+        assert set(configs) == {subscription}
+        assert configs[subscription].offline_notify is False
+        assert configs[subscription].at_all is True
+        await drain_command(plugin.douyu_unsub(admin, 6979222))
+        assert not plugin.data.get_all_subscription_configs(6979222)
 
     asyncio.run(run())
 
