@@ -3,7 +3,9 @@
 import asyncio
 import inspect
 import time
+from unittest.mock import AsyncMock
 
+import astrbot_plugin_douyu_live.main as main_mod
 from astrbot_plugin_douyu_live.models.room import RoomInfo
 
 
@@ -14,8 +16,6 @@ def test_no_gift_residue(make_main):
 
 def test_queue_retries_only_failed_targets(make_main, monkeypatch):
     """失败目标按退避重试，且只重试失败的目标"""
-    import astrbot_plugin_douyu_live.main as main_mod
-
     # 缩小退避让测试窗口内能观察到重试；真实值为 5/15/45/120s
     monkeypatch.setattr(main_mod, "NOTIFY_RETRY_BACKOFF_BASE", 0.2)
     m = make_main()
@@ -58,14 +58,88 @@ def test_retry_backoff_schedule():
     ]
 
 
+def test_live_retry_is_discarded_after_offline_even_if_next_session_started(
+    make_main, fake_time, monkeypatch
+):
+    """Reproduce a timed-out live push overtaken by a confirmed offline event."""
+    plugin = make_main()
+    plugin.conf["notify_enrich"] = False
+    plugin.sessions.retention_days = 0
+    plugin.data.add_room(6979222, RoomInfo(name="Machine"))
+    plugin.data.subscribe(6979222, "group")
+    monitor = plugin._new_monitor(6979222)
+    plugin.monitors[6979222] = monitor
+    monkeypatch.setattr(main_mod, "time", fake_time)
+    monkeypatch.setattr(main_mod, "NOTIFY_RETRY_BACKOFF_BASE", 0)
+    calls = []
+
+    async def send(settings, message, **kwargs):
+        calls.append(message)
+        if len(calls) == 1:
+            fake_time.now += 31
+            monitor._apply_observation(False, {})
+            return {"group"}
+        if len(calls) == 2:
+            fake_time.now += 1
+            monitor._rss_handler({"type": "rss", "ss": "1", "ivl": "0"})
+        return set()
+
+    async def run():
+        monkeypatch.setattr(plugin.notifier, "send_to_subscribers", send)
+        monitor._rss_handler({"type": "rss", "ss": "1", "ivl": "0"})
+        worker = asyncio.create_task(plugin._process_notification_queue())
+        await asyncio.sleep(0)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(run())
+    assert len(calls) == 3
+    assert "开播提醒" in calls[0]
+    assert "下播提醒" in calls[1]
+    assert "开播提醒" in calls[2] and calls[2] != calls[0]
+
+
+def test_reload_checks_restored_monitor_before_delivering_live_retry(
+    make_main, monkeypatch
+):
+    """Skip a queued start when saved state confirms the stream has ended."""
+    plugin = make_main()
+    plugin.data.add_room(42, RoomInfo(name="Machine"))
+    plugin.data.subscribe(42, "group")
+    plugin._state_store.save(
+        {42: {"last_live_status": False, "last_offline_time": 1020.0}}
+    )
+    plugin._pending_store.save(
+        [
+            main_mod.PendingNotification(
+                subscriber_settings={"group": True},
+                message="stale",
+                kind="live",
+                room_id=42,
+                event_ts=1000.0,
+                retry_count=1,
+            ).to_record()
+        ]
+    )
+    monkeypatch.setattr(main_mod.DouyuMonitor, "start", lambda self: True)
+    send = AsyncMock(return_value=set())
+    monkeypatch.setattr(plugin.notifier, "send_to_subscribers", send)
+
+    async def run():
+        await plugin.initialize()
+        await asyncio.sleep(0)
+        assert plugin._notification_queue.empty()
+        await plugin.terminate()
+
+    asyncio.run(run())
+    send.assert_not_awaited()
+
+
 def test_dedup_recorded_only_after_enqueue(make_main):
     """队满丢弃时不得记录去重时间戳（否则窗口内补发被误吸收）"""
     m = make_main()
     m.data.add_room(900, RoomInfo(name="F"))
     m.data.subscribe(900, "umoF")
-
-    # 塞满队列
-    import astrbot_plugin_douyu_live.main as main_mod
 
     while m._notification_queue.qsize() < main_mod.NOTIFY_QUEUE_MAX:
         m._notification_queue.put_nowait(main_mod.PendingNotification())
@@ -127,8 +201,6 @@ def test_notification_queue_wakes_without_poll_delay(make_main):
 
 
 def test_cancelled_send_is_returned_to_queue(make_main, monkeypatch):
-    import astrbot_plugin_douyu_live.main as main_mod
-
     monkeypatch.setattr(main_mod, "NOTIFY_POLL_INTERVAL", 0.01)
     m = make_main()
     sending = asyncio.Event()

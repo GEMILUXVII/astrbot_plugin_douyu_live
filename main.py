@@ -247,15 +247,13 @@ class Main(star.Star):
         if restored:
             logger.info(f"已恢复 {restored} 条重载前尚未发送成功的斗鱼通知")
         await asyncio.to_thread(self.sessions.prune)
-        # 启动通知队列处理与监控看门狗任务
+        # Restore the previous session's offline boundary before retrying messages.
+        room_ids = self.data.get_all_room_ids()
+        results = await asyncio.gather(*(self._start_monitor(rid) for rid in room_ids))
         self._queue_processor_task = asyncio.create_task(
             self._process_notification_queue()
         )
         self._watchdog_task = asyncio.create_task(self._watchdog())
-
-        # 启动所有已保存房间的监控（start 仅创建协程任务，不阻塞）
-        room_ids = self.data.get_all_room_ids()
-        results = await asyncio.gather(*(self._start_monitor(rid) for rid in room_ids))
         started = sum(1 for ok in results if ok)
         logger.info(
             f"斗鱼直播通知插件已启动，成功启动 {started}/{len(room_ids)} 个直播间监控"
@@ -276,7 +274,6 @@ class Main(star.Star):
 
         # 并发停止所有监控;停止后导出状态快照供下次启动回灌
         monitor_map = dict(self.monitors)
-        self.monitors.clear()
         if monitor_map:
             await asyncio.gather(
                 *(m.stop() for m in monitor_map.values()), return_exceptions=True
@@ -293,6 +290,7 @@ class Main(star.Star):
             except asyncio.CancelledError:
                 pass
         self._queue_processor_task = None
+        self.monitors.clear()
 
         pending_items: list[PendingNotification] = []
         while True:
@@ -453,6 +451,20 @@ class Main(star.Star):
 
                 if not item.message:
                     await self._build_notification_message(item)
+                # A failed start may be overtaken by the end of its session
+                # during backoff, even if the next stream is already live.
+                monitor = self.monitors.get(item.room_id)
+                if item.kind == "live" and monitor is not None:
+                    last_offline = monitor.last_offline_time
+                    if monitor.last_live_status is False or (
+                        last_offline is not None and 0 < item.event_ts <= last_offline
+                    ):
+                        logger.info(
+                            "Skipping an expired live notification for Douyu room %s",
+                            item.room_id,
+                        )
+                        item = None
+                        continue
                 use_at_all = item.retry_count < 2
                 cover = item.cover_url if item.retry_count < 1 else None
                 kind_name = "开播" if item.kind == "live" else "下播"
