@@ -3,9 +3,11 @@
 import asyncio
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiodouyu.monitor as monitor_mod
 from aiodouyu import LiveStatusMonitor as DouyuMonitor
+from astrbot_plugin_douyu_live.models.room import RoomInfo
 from conftest import FakeDanmakuClient
 
 
@@ -18,6 +20,56 @@ def test_dependency_logs_are_bridged_once():
         if getattr(handler, "_astrbot_douyu_bridge", False)
     ]
     assert len(handlers) == 1
+
+
+def test_loop_rss_just_after_http_start_does_not_create_a_session(
+    make_main, fake_time, monkeypatch
+):
+    """Replay the HTTP lead, loop RSS, conflicting polls and cooldown."""
+    plugin = make_main()
+    plugin.data.add_room(6979222, RoomInfo(name="Machine"))
+    plugin.data.subscribe(6979222, "official-group")
+    monitor = plugin._new_monitor(
+        6979222, inherit_state={"last_live_status": True, "live_start_time": 500.0}
+    )
+    plugin.monitors[6979222] = monitor
+    snapshot = SimpleNamespace(is_live=False, is_loop=False, started_at=None)
+    monkeypatch.setattr(monitor_mod, "fetch_room", AsyncMock(return_value=snapshot))
+
+    async def run():
+        await monitor._resync()
+        fake_time.now += 10
+        await monitor._resync()
+        assert plugin._notification_queue.get_nowait().kind == "offline"
+
+        fake_time.now = 1072.423
+        snapshot.is_live = True
+        snapshot.started_at = 1071.0
+        await monitor._resync()
+        assert not monitor.last_live_status
+        assert plugin._notification_queue.empty()
+
+        fake_time.now += 0.337
+        monitor._rss_handler({"type": "rss", "ss": "1", "ivl": "1"})
+        for seconds in (2, 15, 31, 65, 95):
+            fake_time.now = 1072.76 + seconds
+            await monitor._resync()
+            monitor._reconcile_pending()
+        snapshot.is_live = False
+        snapshot.is_loop = True
+        await monitor._resync()
+        fake_time.now += 31
+        await monitor._resync()
+        monitor._reconcile_pending()
+        assert monitor.last_live_status is False
+        assert monitor.last_offline_time == 1000
+        assert plugin._notification_queue.empty()
+
+        monitor._rss_handler({"type": "rss", "ss": "1", "ivl": "0"})
+        assert plugin._notification_queue.get_nowait().kind == "live"
+        assert plugin._notification_queue.empty()
+
+    asyncio.run(run())
 
 
 def test_initial_live_announced(fake_time):
