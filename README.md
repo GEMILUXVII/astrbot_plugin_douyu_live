@@ -11,7 +11,7 @@
 <br>
 
 <div align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v2.2.16-9644F4?style=for-the-badge" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v2.2.17-9644F4?style=for-the-badge" alt="Version"></a>
   <a href="https://github.com/GEMILUXVII/astrbot_plugin_douyu_live/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-E53935?style=for-the-badge" alt="License"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-Compatible-00BFA5?style=for-the-badge&logo=robot&logoColor=white" alt="AstrBot Compatible"></a>
@@ -44,13 +44,15 @@ AstrBot 斗鱼直播通知插件，支持多房间监控、订阅推送、@全�
 - **下播通知**：自动推送下播提醒并附带当次直播时长
 - **实时开播优先**：收到斗鱼开播 `rss` 后仅给快速封面富化 3 秒，
   超时立即降级为基础文本，不让慢速 HTTP 长时间阻塞
-- **抗抖动机制**：实时开播事件直接触发；下播经 HTTP 对账，并配合
-  状态冷却和可配置的二次复核（默认 10 秒），避免重复或假下播
+- **轮播识别**：实时开播事件直接触发。仅通过 HTTP 发现开播时，若场次
+  开始不足 5 秒，会在满 5 秒后复查，避免把下播后的轮播误报成开播
+- **下播确认**：下播经 HTTP 对账，并配合状态冷却和可配置的二次复核
+  （默认 10 秒），避免重复或假下播
 - **断连补偿**：每次弹幕重连后自动用 HTTP 接口对账开播状态，补齐断连
   窗口内丢失的开播/下播（对账失败按 5/10/20/40/60s 退避重试直到成功）
 - **短场次兜底**：默认每 30 秒主动校准一次，弹幕事件偶发缺失时仍能覆盖
 - **可靠推送**：通知发送失败按 5/15/45/120s 退避重试（最长保留 6 小时），
-  只补发失败目标；插件重载后继续发送尚未成功的通知
+  只补发失败目标。确认下播后，跳过该场次仍在队列中或重载后恢复的开播提醒
 - **状态透明**：`/douyu ls` 展示每个房间的监控状态——🟢 运行中 /
   🟡 重连中（弹幕连接暂不可用，库在自动重连）/ 🔴 已停止
 - **自动获取主播名**：添加房间时自动从斗鱼获取主播名称
@@ -78,7 +80,7 @@ AstrBot 斗鱼直播通知插件，支持多房间监控、订阅推送、@全�
 2. **重启/重载 AstrBot**
 
    在 WebUI 重载插件，或直接重启 AstrBot。AstrBot 会按
-   `requirements.txt` 从 PyPI 安装 `aiodouyu>=0.4.11,<0.5`，不会从相邻
+   `requirements.txt` 从 PyPI 安装 `aiodouyu>=0.4.12,<0.5`，不会从相邻
    源码目录导入。
 
 ### QQ 官方机器人
